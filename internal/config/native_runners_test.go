@@ -153,9 +153,13 @@ func TestLoadNativeRunnersAmpEnvDefaultsOffAndRejectsNonBoolean(t *testing.T) {
 	}
 }
 
-func TestLoadNativeRunnersDesktopAndPortalsDefaultOffAndRejectNonBoolean(t *testing.T) {
+func TestLoadNativeRunnersCapabilitiesDefaultOffAndRejectNonBoolean(t *testing.T) {
 	root := t.TempDir()
-	for _, field := range []string{"desktop", "remote_control_portals"} {
+	for field, enabled := range map[string]func(NativeRunnerProfile) bool{
+		"desktop":                func(p NativeRunnerProfile) bool { return p.Desktop },
+		"remote_control_portals": func(p NativeRunnerProfile) bool { return p.RemoteControlPortals },
+		"share_network":          func(p NativeRunnerProfile) bool { return p.ShareNetwork },
+	} {
 		t.Run(field, func(t *testing.T) {
 			for _, test := range []struct {
 				name, field string
@@ -183,11 +187,7 @@ func TestLoadNativeRunnersDesktopAndPortalsDefaultOffAndRejectNonBoolean(t *test
 					if err != nil {
 						t.Fatal(err)
 					}
-					value := got.Runners[0].Desktop
-					if field == "remote_control_portals" {
-						value = got.Runners[0].RemoteControlPortals
-					}
-					if value != test.want {
+					if value := enabled(got.Runners[0]); value != test.want {
 						t.Fatalf("%s = %t, want %t", field, value, test.want)
 					}
 				})

@@ -91,6 +91,9 @@ func nativeRunnerArgs(profile config.NativeRunnerProfile) []string {
 	if profile.RemoteControlPortals {
 		args = append(args, "--remote-control-portals")
 	}
+	if profile.ShareNetwork {
+		args = append(args, "--share-network")
+	}
 	return args
 }
 

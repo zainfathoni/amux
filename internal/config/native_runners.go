@@ -33,6 +33,7 @@ type NativeRunnerProfile struct {
 	AmpEnv                bool     `json:"amp_env,omitempty"`
 	Desktop               bool     `json:"desktop,omitempty"`
 	RemoteControlPortals  bool     `json:"remote_control_portals,omitempty"`
+	ShareNetwork          bool     `json:"share_network,omitempty"`
 }
 
 func LoadNativeRunners(path string) (NativeRunnerConfig, error) {

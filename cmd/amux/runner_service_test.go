@@ -31,6 +31,7 @@ func TestNativeRunnerArtifactsPreserveMixedRootConfiguration(t *testing.T) {
 		AmpEnv:                true,
 		Desktop:               true,
 		RemoteControlPortals:  true,
+		ShareNetwork:          true,
 	}
 	servicePath := "/opt/homebrew/bin:/usr/bin:/bin"
 	systemd, err := systemdRunnerServiceArtifact("/opt/amp/bin/amp", servicePath, profile)
@@ -40,7 +41,7 @@ func TestNativeRunnerArtifactsPreserveMixedRootConfiguration(t *testing.T) {
 	for _, want := range []string{
 		`Environment="PATH=/opt/homebrew/bin:/usr/bin:/bin"`,
 		`WorkingDirectory=/Users/me/Code Root%%$`,
-		`ExecStart="/opt/amp/bin/amp" "--no-tui" "--runner-id" "laptop-main" "--discover-dirs" "--discover-depth" "3" "--dir" "/Users/me/Obsidian/Vault" "--dir" "/Users/me/.dotfiles" "--remote-control-terminal" "--share" "--amp-env" "--desktop" "--remote-control-portals"`,
+		`ExecStart="/opt/amp/bin/amp" "--no-tui" "--runner-id" "laptop-main" "--discover-dirs" "--discover-depth" "3" "--dir" "/Users/me/Obsidian/Vault" "--dir" "/Users/me/.dotfiles" "--remote-control-terminal" "--share" "--amp-env" "--desktop" "--remote-control-portals" "--share-network"`,
 		"Restart=always",
 	} {
 		if !strings.Contains(systemd, want) {
@@ -59,6 +60,7 @@ func TestNativeRunnerArtifactsPreserveMixedRootConfiguration(t *testing.T) {
 		"<string>--amp-env</string>",
 		"<string>--desktop</string>",
 		"<string>--remote-control-portals</string>",
+		"<string>--share-network</string>",
 		"<key>RunAtLoad</key><true/>",
 		"<key>KeepAlive</key><true/>",
 	} {
@@ -84,6 +86,16 @@ func TestNativeRunnerArgsOmitUnconfiguredDiscoveryDepth(t *testing.T) {
 	}
 	if slices.Contains(args, "--remote-control-portals") {
 		t.Fatalf("default runner enables portals: %q", args)
+	}
+	if slices.Contains(args, "--share-network") {
+		t.Fatalf("default runner shares its network: %q", args)
+	}
+}
+
+func TestNativeRunnerNetworkSharingDoesNotEnableOtherCapabilities(t *testing.T) {
+	args := nativeRunnerArgs(config.NativeRunnerProfile{RunnerID: "runner", ShareNetwork: true})
+	if want := []string{"--no-tui", "--runner-id", "runner", "--share-network"}; !slices.Equal(args, want) {
+		t.Fatalf("network-sharing args = %q, want %q", args, want)
 	}
 }
 
