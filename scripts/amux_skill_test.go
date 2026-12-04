@@ -2400,9 +2400,14 @@ func TestPublicSkillDocsDoNotExposeFakeOrRemovedCommands(t *testing.T) {
 func TestPublicInstallationUsesSkillsCLI(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	for _, relativePath := range []string{"README.md", filepath.Join("docs", "index.html"), filepath.Join("docs", "skill", "index.html")} {
+	homepage := filepath.Join("docs", "index.html")
+	for _, relativePath := range []string{"README.md", homepage, filepath.Join("docs", "skill", "index.html")} {
 		contents := readSkillFile(t, root, relativePath)
-		if !strings.Contains(contents, "npx skills add zainfathoni/amux") {
+		if relativePath == homepage {
+			if !strings.Contains(contents, `href="/skill/"`) {
+				t.Error("homepage does not link to the skill installation guide")
+			}
+		} else if !strings.Contains(contents, "npx skills add zainfathoni/amux") {
 			t.Errorf("%s does not document the primary skills CLI installation", relativePath)
 		}
 		if strings.Contains(contents, `ln -sfn "$PWD/skills/amux"`) {

@@ -802,7 +802,7 @@
             <a href="#lifecycle">Profiles</a>
             <a href="#new">Ownership</a>
             <a href="#legacy">Legacy</a>
-            <a href="#skill">Skill</a>
+            <a href="#skill">Runner setup</a>
             <a href="https://github.com/zainfathoni/amux">GitHub</a>
             <a class="nav-cta" href="#install">Install</a>
           </div>
@@ -962,27 +962,22 @@
             <div>
               <div class="section-heading">
                 <span class="rule" aria-hidden="true"></span>
-                <h2 id="skill-title">Configure the machine, then use Amp.</h2>
+                <h2 id="skill-title">Runner setup</h2>
               </div>
               <p class="skill-copy">
-                The bundled <code>/amux</code> skill configures native runner profiles and their login services. It routes delegated work through
-                native Amp. Legacy per-workdir recovery remains available during migration, not as the default architecture.
+                Choose the directories and permissions for each runner in <code>native-runners.json</code>.
+                Amux installs the login service. Amp runs the threads.
               </p>
-              <div class="inline-command"><span class="prompt">$</span> npx skills add zainfathoni/amux --skill amux --global</div>
+              <div class="inline-command"><span class="prompt">$</span> amux --dry-run runner service install</div>
               <p class="small-note">
-                See the <a href="/skill/">skill guide and trigger reference</a>.
+                The <a href="/skill/">optional <code>/amux</code> skill</a> gives agents setup and recovery instructions. You do not need it to run Amux.
               </p>
             </div>
-            <div class="trigger-list" aria-label="amux skill trigger phrases">
-              <div class="trigger-row"><span class="trigger-say">“Serve my code and vault”</span><code class="trigger-run">configure one native-runners.json profile</code></div>
-              <div class="trigger-row"><span class="trigger-say">“Start it at login”</span><code class="trigger-run">amux runner service install</code></div>
-              <div class="trigger-row"><span class="trigger-say">“Check the runner service”</span><code class="trigger-run">amux runner service doctor</code></div>
-              <div class="trigger-row"><span class="trigger-say">“Remove the login service”</span><code class="trigger-run">amux --dry-run runner service remove</code></div>
-              <div class="trigger-row"><span class="trigger-say">“Recover a legacy runner”</span><code class="trigger-run">use the scoped per-workdir lifecycle</code></div>
-              <div class="trigger-row"><span class="trigger-say">“Teardown this worktree”</span><code class="trigger-run">two-step runner teardown plan + fresh digest</code></div>
-              <div class="trigger-row"><span class="trigger-say">“Delegate work”</span><code class="trigger-run">authenticated native Amp creation on the exact executor/workdir</code></div>
-              <div class="trigger-row"><span class="trigger-say">“/amux health”</span><code class="trigger-run">skill-only · read-only responsiveness check</code></div>
-              <div class="trigger-row"><span class="trigger-say">“/amux sprawl”</span><code class="trigger-run">skill-only · coordinated native child threads</code></div>
+            <div class="trigger-list" aria-label="Runner setup steps">
+              <div class="trigger-row"><span class="trigger-say">Configure a runner</span><code class="trigger-run">native-runners.json</code></div>
+              <div class="trigger-row"><span class="trigger-say">Install the login service</span><code class="trigger-run">amux runner service install</code></div>
+              <div class="trigger-row"><span class="trigger-say">Check the runner service</span><code class="trigger-run">amux runner service doctor</code></div>
+              <div class="trigger-row"><span class="trigger-say">Use an opted-in network</span><code class="trigger-run">amp net route &lt;runner-id&gt;</code></div>
             </div>
           </div>
         </section>
