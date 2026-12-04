@@ -106,6 +106,7 @@ amux runner pin -w project -c \
 
           <h2 id="activation">Activation and maintenance</h2>
           <p><code>amux runner service install</code> generates one service per profile. systemd or launchd executes Amp directly and keeps it running; Amux is not a resident supervisor. launchd starts at GUI login. Starting a systemd user service without login requires lingering configured outside Amux. Amp owns update and idle-restart behavior, subject to its installation and settings.</p>
+          <p>Opt in per profile: <code>remote_control_terminal</code>, <code>desktop</code>, <code>remote_control_portals</code>, <code>share_network</code>, <code>share</code>, or <code>amp_env</code>. With the runner owner's approval, enable <code>share_network</code>, then run <code>amp net route &lt;runner-id&gt;</code> in the orb. This changes the network route, not the browser sign-in. See the <a href="https://github.com/zainfathoni/amux#native-runner-profiles">README</a> for prerequisites.</p>
           <p>The old per-workdir registry, tmux lifecycle, and scheduled Amux maintenance remain available only during migration. Do not use them for new profiles.</p>
 
           <h2 id="workflows">Skill-only workflows</h2>
