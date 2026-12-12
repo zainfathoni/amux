@@ -20,7 +20,7 @@ func TestLoadNativeRunnersCanonicalizesMixedRootsDeterministically(t *testing.T)
 		}
 	}
 	path := filepath.Join(root, "native-runners.json")
-	document := `{"schema_version":1,"runners":[{"name":"main","runner_id":"Laptop.Main","startup_directory":` + quoteJSON(code) + `,"discover_dirs":true,"discover_depth":3,"dirs":[` + quoteJSON(vault) + `,` + quoteJSON(dotfiles) + `],"remote_control_terminal":true}]}`
+	document := `{"schema_version":1,"runners":[{"name":"main","runner_id":"Laptop.Main","account_email":"owner@example.com","startup_directory":` + quoteJSON(code) + `,"discover_dirs":true,"discover_depth":3,"dirs":[` + quoteJSON(vault) + `,` + quoteJSON(dotfiles) + `],"remote_control_terminal":true}]}`
 	if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestLoadNativeRunnersCanonicalizesMixedRootsDeterministically(t *testing.T)
 	}
 	wantDirectories := []string{wantVault, wantDotfiles}
 	sort.Strings(wantDirectories)
-	if profile.StartupDirectory != wantCode || profile.DiscoverDepth == nil || *profile.DiscoverDepth != 3 || !slices.Equal(profile.Directories, wantDirectories) {
+	if profile.AccountEmail != "owner@example.com" || profile.StartupDirectory != wantCode || profile.DiscoverDepth == nil || *profile.DiscoverDepth != 3 || !slices.Equal(profile.Directories, wantDirectories) {
 		t.Fatalf("profile = %+v", profile)
 	}
 }
@@ -209,6 +209,9 @@ func TestLoadNativeRunnersRejectsAmbiguousOrUnsafeProfiles(t *testing.T) {
 		{"missing directory", `{"schema_version":1,"runners":[{"name":"main","runner_id":"runner","startup_directory":` + quoteJSON(filepath.Join(root, "missing")) + `}]}`, "no such file"},
 		{"invalid name", `{"schema_version":1,"runners":[{"name":"Main Profile","runner_id":"runner","startup_directory":` + quoteJSON(root) + `}]}`, "name must match"},
 		{"invalid runner ID", `{"schema_version":1,"runners":[{"name":"main","runner_id":"bad_id","startup_directory":` + quoteJSON(root) + `}]}`, "valid hostname"},
+		{"invalid account", `{"schema_version":1,"runners":[{"name":"main","runner_id":"runner","account_email":"--other-option","startup_directory":` + quoteJSON(root) + `}]}`, "account_email"},
+		{"account display name", `{"schema_version":1,"runners":[{"name":"main","runner_id":"runner","account_email":"Owner <owner@example.com>","startup_directory":` + quoteJSON(root) + `}]}`, "plain email address"},
+		{"account whitespace", `{"schema_version":1,"runners":[{"name":"main","runner_id":"runner","account_email":" owner@example.com ","startup_directory":` + quoteJSON(root) + `}]}`, "plain email address"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "native-runners.json")

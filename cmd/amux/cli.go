@@ -88,6 +88,7 @@ type invocation struct {
 	Args             []string
 	MaintenanceOwner string
 	Scheduled        bool
+	DeferRestart     bool
 }
 
 var rootCommand = &commandSpec{
@@ -173,7 +174,7 @@ func runnerCommand() *commandSpec {
 
 func runnerServiceCommand() *commandSpec {
 	return &commandSpec{Name: "service", Summary: "Manage native multi-directory runner services", Usage: "amux runner service <command>", Children: []*commandSpec{
-		{Name: "install", Summary: "Install and start services from native-runners.json", Usage: "amux runner service install", NeedsConfig: true, Mutating: true},
+		{Name: "install", Summary: "Install and start services from native-runners.json", Usage: "amux runner service install [--defer-restart]", Flags: []string{"--defer-restart"}, NeedsConfig: true, Mutating: true},
 		{Name: "remove", Summary: "Stop and remove Amux-managed native runner services", Usage: "amux runner service remove", NeedsConfig: true, Mutating: true},
 		{Name: "doctor", Summary: "Inspect native runner configuration and installed services", Usage: "amux runner service doctor", NeedsConfig: true},
 	}}
@@ -330,6 +331,24 @@ func parseInvocation(args []string) (invocation, error) {
 		if parsed.MaintenanceOwner != "" && leaf != "install" {
 			return parsed, errors.New("--update-owner is only valid for runner maintenance install")
 		}
+	}
+	if isRunnerServicePath(path) && spec.Name == "install" {
+		var remaining []string
+		for i, arg := range commandArgs {
+			if arg == "--" {
+				remaining = append(remaining, commandArgs[i:]...)
+				break
+			}
+			if arg == "--defer-restart" {
+				if parsed.DeferRestart {
+					return parsed, errors.New("--defer-restart may be specified only once")
+				}
+				parsed.DeferRestart = true
+			} else {
+				remaining = append(remaining, arg)
+			}
+		}
+		commandArgs = remaining
 	}
 	parsed.Selectors, parsed.Args, err = parseSelectors(commandArgs)
 	if err != nil {

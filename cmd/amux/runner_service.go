@@ -94,6 +94,9 @@ func nativeRunnerArgs(profile config.NativeRunnerProfile) []string {
 	if profile.ShareNetwork {
 		args = append(args, "--share-network")
 	}
+	if profile.AccountEmail != "" {
+		args = append(args, "--runner-account-email", profile.AccountEmail)
+	}
 	return args
 }
 
@@ -419,6 +422,9 @@ func artifactDigests(artifacts map[string][]byte) map[string]string {
 }
 
 func (a app) installRunnerServices(in invocation, dir config.Directory, env *result.Envelope) (*result.Envelope, error) {
+	if in.DeferRestart && runnerServiceGOOS != "linux" {
+		return env, result.Preflight(errors.New("--defer-restart is supported only on Linux"))
+	}
 	configuration, err := config.LoadNativeRunners(dir.NativeRunnersPath())
 	if err != nil {
 		return env, result.Preflight(fmt.Errorf("load %s: %w", dir.NativeRunnersPath(), err))
@@ -492,6 +498,9 @@ func (a app) installRunnerServices(in invocation, dir config.Directory, env *res
 			removeArtifacts[path] = artifactDigest
 		}
 	}
+	if in.DeferRestart && len(removeArtifacts) != 0 {
+		return env, result.Preflight(errors.New("--defer-restart cannot remove services; retain all installed profiles"))
+	}
 	installPaths := sortedArtifactPaths(installArtifacts)
 	removePaths := sortedDigestPaths(removeArtifacts)
 	outcomes := make([]result.Outcome, 0, len(installPaths)+len(removePaths))
@@ -502,6 +511,9 @@ func (a app) installRunnerServices(in invocation, dir config.Directory, env *res
 		action, message := "install-runner-service", "install and start native Amp runner service "+path
 		if _, replacing := owned[path]; replacing {
 			action, message = "replace-runner-service", "replace and restart native Amp runner service "+path
+			if in.DeferRestart {
+				action, message = "defer-runner-service-restart", "update native Amp runner service without stopping it; running process keeps its configuration until next restart: "+path
+			}
 		}
 		outcomes = append(outcomes, result.Outcome{Resource: result.ConfigResource(path), Action: action, Message: message})
 	}
@@ -538,7 +550,7 @@ func (a app) installRunnerServices(in invocation, dir config.Directory, env *res
 		affected[path] = artifactDigest
 	}
 	for path := range installArtifacts {
-		if artifactDigest, exists := owned[path]; exists {
+		if artifactDigest, exists := owned[path]; exists && !in.DeferRestart {
 			affected[path] = artifactDigest
 		}
 	}
@@ -758,7 +770,7 @@ func (a app) doctorRunnerServices(in invocation, dir config.Directory, env *resu
 		return env, result.Preflight(fmt.Errorf("runner services target %s, not %s", metadata.Platform, runnerServiceGOOS))
 	}
 	if metadata.ActivationPending {
-		return env, result.Preflight(errors.New("runner service installation was interrupted; run amux runner service install again"))
+		return env, result.Preflight(errors.New("runner service installation was interrupted; rerun amux runner service install with the same options, including --defer-restart to preserve running services"))
 	}
 	if err := verifyOwnedRunnerServiceArtifacts(metadata); err != nil {
 		return env, result.Preflight(err)
@@ -796,7 +808,11 @@ func (a app) doctorRunnerServices(in invocation, dir config.Directory, env *resu
 		if profile.DiscoverDepth != nil {
 			discoveryDepth = strconv.Itoa(*profile.DiscoverDepth)
 		}
-		out := result.Outcome{Resource: result.ConfigResource(dir.NativeRunnersPath()), Action: "doctor-runner-service", Message: fmt.Sprintf("runner profile %s serves startup=%s discover=%t discovery-depth=%s explicit-dirs=%d share=%t", profile.Name, profile.StartupDirectory, profile.DiscoverDirectories, discoveryDepth, len(profile.Directories), profile.Share)}
+		account := profile.AccountEmail
+		if account == "" {
+			account = "active-at-startup"
+		}
+		out := result.Outcome{Resource: result.ConfigResource(dir.NativeRunnersPath()), Action: "doctor-runner-service", Message: fmt.Sprintf("runner profile %s serves startup=%s discover=%t discovery-depth=%s explicit-dirs=%d share=%t configured-account=%s", profile.Name, profile.StartupDirectory, profile.DiscoverDirectories, discoveryDepth, len(profile.Directories), profile.Share, account)}
 		env.Successful = append(env.Successful, out)
 		if !in.Options.JSON {
 			fmt.Fprintln(a.stdout, out.Message)

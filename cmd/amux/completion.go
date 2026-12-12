@@ -32,7 +32,7 @@ var completionCommands = []completionCommand{
 			{Name: "run", Description: "Run maintenance", Flags: []string{"--scheduled"}},
 		}},
 		{Name: "service", Description: "Manage native Amp runner services", Subcommands: []completionCommand{
-			{Name: "install", Description: "Install configured runner services"},
+			{Name: "install", Description: "Install configured runner services", Flags: []string{"--defer-restart"}},
 			{Name: "remove", Description: "Remove installed runner services"},
 			{Name: "doctor", Description: "Diagnose configured runner services"},
 		}},
@@ -103,6 +103,7 @@ _amux_complete() {
       elif [[ "$leaf" == service && -z "$branch" ]]; then COMPREPLY=( $(compgen -W "%s" -- "$cur") )
       elif [[ "$leaf" == maintenance && "$branch" == install ]]; then COMPREPLY=( $(compgen -W "--update-owner" -- "$cur") )
       elif [[ "$leaf" == maintenance && "$branch" == run ]]; then COMPREPLY=( $(compgen -W "--scheduled" -- "$cur") )
+      elif [[ "$leaf" == service && "$branch" == install ]]; then COMPREPLY=( $(compgen -W "--defer-restart" -- "$cur") )
       elif [[ "$leaf" == maintenance || "$leaf" == service ]]; then COMPREPLY=()
       elif [[ "$leaf" == pin ]]; then COMPREPLY=( $(compgen -W "--workspace --workdir --current-dir --runner-id --restart --current -w -d -c -i" -- "$cur") )
       elif [[ "$leaf" == unpin ]]; then COMPREPLY=( $(compgen -W "--workdir --current-dir --current -d -c" -- "$cur") )
@@ -164,6 +165,7 @@ case $state in
         elif [[ $leaf == service && -z $branch ]]; then _describe -t commands 'service command' service_commands
         elif [[ $leaf == maintenance && $branch == install ]]; then _arguments '--update-owner=[update owner]:owner:(self external)'
         elif [[ $leaf == maintenance && $branch == run ]]; then _arguments '--scheduled[scheduled invocation]'
+        elif [[ $leaf == service && $branch == install ]]; then _arguments '--defer-restart[update Linux services without stopping running processes]'
         elif [[ $leaf == maintenance || $leaf == service ]]; then return
         elif [[ $leaf == pin ]]; then _arguments '(-w --workspace)'{-w,--workspace}'[workspace]:name:' '(-d --workdir -c --current-dir)'{-d,--workdir}'[workdir]:directory:_directories' '(-d --workdir -c --current-dir --current --all)'{-c,--current-dir}'[command current directory]' '(-i --runner-id)'{-i,--runner-id}'[native Amp runner ID]:id:' '--restart[restart a live runner when changing its ID]' '--current[current tmux runner]'
         elif [[ $leaf == unpin ]]; then _arguments '(-d --workdir -c --current-dir)'{-d,--workdir}'[workdir]:directory:_directories' '(-d --workdir -c --current-dir --current --all)'{-c,--current-dir}'[command current directory]' '--current[current tmux runner]'
@@ -222,6 +224,7 @@ func writeFishCompletion(w io.Writer) {
 	fmt.Fprintln(w, "complete -c amux -n '__fish_seen_subcommand_from teardown; and not __fish_seen_subcommand_from maintenance service' -l confirm-plan -r")
 	fmt.Fprintln(w, "complete -c amux -n '__fish_seen_subcommand_from maintenance; and __fish_seen_subcommand_from install' -l update-owner -r -a 'self external'")
 	fmt.Fprintln(w, "complete -c amux -n '__fish_seen_subcommand_from maintenance; and __fish_seen_subcommand_from run' -l scheduled")
+	fmt.Fprintln(w, "complete -c amux -n '__fish_seen_subcommand_from service; and __fish_seen_subcommand_from install' -l defer-restart")
 }
 
 func commandNames(commands []completionCommand) []string {

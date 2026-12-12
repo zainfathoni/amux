@@ -22,6 +22,7 @@ func TestNativeRunnerArtifactsPreserveMixedRootConfiguration(t *testing.T) {
 	profile := config.NativeRunnerProfile{
 		Name:                  "main",
 		RunnerID:              "laptop-main",
+		AccountEmail:          "owner+runner@example.com",
 		StartupDirectory:      "/Users/me/Code Root%$",
 		DiscoverDirectories:   true,
 		DiscoverDepth:         &discoveryDepth,
@@ -42,6 +43,7 @@ func TestNativeRunnerArtifactsPreserveMixedRootConfiguration(t *testing.T) {
 		`Environment="PATH=/opt/homebrew/bin:/usr/bin:/bin"`,
 		`WorkingDirectory=/Users/me/Code Root%%$`,
 		`ExecStart="/opt/amp/bin/amp" "--no-tui" "--runner-id" "laptop-main" "--discover-dirs" "--discover-depth" "3" "--dir" "/Users/me/Obsidian/Vault" "--dir" "/Users/me/.dotfiles" "--remote-control-terminal" "--share" "--amp-env" "--desktop" "--remote-control-portals" "--share-network"`,
+		`"--runner-account-email" "owner+runner@example.com"`,
 		"Restart=always",
 	} {
 		if !strings.Contains(systemd, want) {
@@ -61,6 +63,7 @@ func TestNativeRunnerArtifactsPreserveMixedRootConfiguration(t *testing.T) {
 		"<string>--desktop</string>",
 		"<string>--remote-control-portals</string>",
 		"<string>--share-network</string>",
+		"<string>--runner-account-email</string><string>owner+runner@example.com</string>",
 		"<key>RunAtLoad</key><true/>",
 		"<key>KeepAlive</key><true/>",
 	} {
@@ -72,6 +75,9 @@ func TestNativeRunnerArtifactsPreserveMixedRootConfiguration(t *testing.T) {
 
 func TestNativeRunnerArgsOmitUnconfiguredDiscoveryDepth(t *testing.T) {
 	args := nativeRunnerArgs(config.NativeRunnerProfile{RunnerID: "runner", DiscoverDirectories: true})
+	if slices.Contains(args, "--runner-account-email") {
+		t.Fatalf("default runner selects an account: %q", args)
+	}
 	if slices.Contains(args, "--discover-depth") {
 		t.Fatalf("args = %q", args)
 	}
@@ -161,10 +167,14 @@ func TestRunnerServiceLinuxLifecycleAndDoctorDetectsConfigurationDrift(t *testin
 	runnerServiceLookPath = func(string) (string, error) { return ampPath, nil }
 	var calls []string
 	inactive := false
+	reloadFails := false
 	runnerServiceExec = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(append([]string{name}, args...), " "))
 		if inactive && slicesContain(args, "is-active") {
 			return []byte("inactive"), errors.New("exit status 3")
+		}
+		if reloadFails && slicesContain(args, "daemon-reload") {
+			return nil, errors.New("reload failed")
 		}
 		return nil, nil
 	}
@@ -173,7 +183,10 @@ func TestRunnerServiceLinuxLifecycleAndDoctorDetectsConfigurationDrift(t *testin
 	})
 
 	app := app{stdout: &bytes.Buffer{}}
-	install := invocation{Command: &commandSpec{Name: "install", Usage: "amux runner service install"}, Path: []string{"runner", "service", "install"}}
+	install, err := parseInvocation([]string{"runner", "service", "install", "--defer-restart"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	envelope, err := app.executeRunnerService(install, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -188,6 +201,7 @@ func TestRunnerServiceLinuxLifecycleAndDoctorDetectsConfigurationDrift(t *testin
 	if metadata.ActivationPending || !strings.Contains(strings.Join(calls, "\n"), "systemctl --user enable --now "+runnerServiceLabelPrefix+"main.service") {
 		t.Fatalf("metadata=%+v calls=%v", metadata, calls)
 	}
+	install.DeferRestart = false
 	calls = nil
 	envelope, err = app.executeRunnerService(install, dir)
 	if err != nil {
@@ -236,6 +250,78 @@ func TestRunnerServiceLinuxLifecycleAndDoctorDetectsConfigurationDrift(t *testin
 	}
 	if !strings.Contains(strings.Join(calls, "\n"), "systemctl --user is-active "+runnerServiceLabelPrefix+"main.service") {
 		t.Fatalf("doctor did not check active state: %v", calls)
+	}
+
+	deferred := install
+	deferred.DeferRestart = true
+	for i, email := range []string{"personal@example.com", "work@example.com"} {
+		document := config.NativeRunnerConfig{SchemaVersion: 1, Runners: []config.NativeRunnerProfile{
+			{Name: "main", RunnerID: "laptop-main", StartupDirectory: code, DiscoverDirectories: true, Directories: []string{vault}, AccountEmail: email},
+			{Name: "secondary", RunnerID: "laptop-secondary", StartupDirectory: other, Directories: []string{vault}, AccountEmail: "secondary@example.com"},
+		}}
+		if err := atomicJSON(dir.NativeRunnersPath(), document); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.executeRunnerService(doctor, dir); err == nil || !strings.Contains(err.Error(), "does not match") {
+			t.Fatalf("doctor account drift error = %v", err)
+		}
+		calls = nil
+		if i == 1 {
+			reloadFails = true
+			_, err := app.executeRunnerService(deferred, dir)
+			reloadFails = false
+			if err == nil || !strings.Contains(err.Error(), "reload failed") {
+				t.Fatalf("deferred failure = %v", err)
+			}
+			if _, err := app.executeRunnerService(doctor, dir); err == nil || !strings.Contains(err.Error(), "same options") || !strings.Contains(err.Error(), "--defer-restart") {
+				t.Fatalf("deferred recovery advice = %v", err)
+			}
+		}
+		updated, err := app.executeRunnerService(deferred, dir)
+		wantUpdates := 1
+		if i == 0 {
+			wantUpdates = 2
+		}
+		if err != nil || len(updated.Successful) != wantUpdates || updated.Successful[0].Action != "defer-runner-service-restart" {
+			t.Fatalf("deferred install: envelope=%+v error=%v", updated, err)
+		}
+		if strings.Contains(strings.Join(calls, "\n"), "disable") {
+			t.Fatalf("deferred install stopped the existing runner: %v", calls)
+		}
+		artifact, err := os.ReadFile(sortedDigestPaths(metadata.Artifacts)[0])
+		if err != nil || !strings.Contains(string(artifact), `"--runner-account-email" "`+email+`"`) {
+			t.Fatalf("account-bound artifact = %s, error = %v", artifact, err)
+		}
+		secondaryPath := filepath.Join(filepath.Dir(sortedDigestPaths(metadata.Artifacts)[0]), runnerServiceLabelPrefix+"secondary.service")
+		secondaryArtifact, err := os.ReadFile(secondaryPath)
+		if err != nil || !strings.Contains(string(secondaryArtifact), `"--runner-account-email" "secondary@example.com"`) {
+			t.Fatalf("secondary account-bound artifact = %s, error = %v", secondaryArtifact, err)
+		}
+		startedSecondary := slices.Contains(calls, "systemctl --user enable --now "+runnerServiceLabelPrefix+"secondary.service")
+		if startedSecondary != (i == 0) {
+			t.Fatalf("secondary activation: calls=%v", calls)
+		}
+		diagnosis, err := app.executeRunnerService(doctor, dir)
+		if err != nil || !strings.Contains(diagnosis.Successful[0].Message, "configured-account="+email) {
+			t.Fatalf("doctor account selection: envelope=%+v error=%v", diagnosis, err)
+		}
+	}
+	// Keep a different profile so this reaches the removal safety check.
+	if err := atomicJSON(dir.NativeRunnersPath(), config.NativeRunnerConfig{SchemaVersion: 1, Runners: []config.NativeRunnerProfile{{Name: "other", RunnerID: "other", StartupDirectory: other}}}); err != nil {
+		t.Fatal(err)
+	}
+	calls = nil
+	if _, err := app.executeRunnerService(deferred, dir); err == nil || !strings.Contains(err.Error(), "cannot remove") {
+		t.Fatalf("deferred removal error = %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("rejected deferred removal changed services: %v", calls)
+	}
+	runnerServiceGOOS = "darwin"
+	_, err = app.executeRunnerService(deferred, dir)
+	runnerServiceGOOS = "linux"
+	if err == nil || !strings.Contains(err.Error(), "Linux") {
+		t.Fatalf("deferred launchd install error = %v", err)
 	}
 
 	sharedDocument := `{"schema_version":1,"runners":[{"name":"main","runner_id":"laptop-main","startup_directory":` + jsonString(code) + `,"discover_dirs":true,"dirs":[` + jsonString(vault) + `],"share":true}]}`

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +25,7 @@ type NativeRunnerConfig struct {
 type NativeRunnerProfile struct {
 	Name                  string   `json:"name"`
 	RunnerID              string   `json:"runner_id"`
+	AccountEmail          string   `json:"account_email,omitempty"`
 	StartupDirectory      string   `json:"startup_directory"`
 	DiscoverDirectories   bool     `json:"discover_dirs,omitempty"`
 	DiscoverDepth         *int     `json:"discover_depth,omitempty"`
@@ -76,6 +78,12 @@ func (c *NativeRunnerConfig) Validate() error {
 		seenNames[profile.Name] = true
 		if err := validateRunnerID(profile.RunnerID); err != nil {
 			return fmt.Errorf("runner profile %q: %w", profile.Name, err)
+		}
+		if profile.AccountEmail != "" {
+			address, err := mail.ParseAddress(profile.AccountEmail)
+			if err != nil || address.Address != profile.AccountEmail {
+				return fmt.Errorf("runner profile %q account_email must be a plain email address", profile.Name)
+			}
 		}
 		id := strings.ToLower(profile.RunnerID)
 		if seenIDs[id] {

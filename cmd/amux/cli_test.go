@@ -104,7 +104,7 @@ func TestBashCompletionReturnsNestedRunnerCandidates(t *testing.T) {
 		{name: "maintenance install flags", words: `amux runner maintenance install ""`, index: 4, candidate: "--update-owner"},
 		{name: "maintenance remove has no runner flags", words: `amux runner maintenance remove ""`, index: 4, excluded: "--all"},
 		{name: "service", words: `amux runner service ""`, index: 3, candidate: "doctor"},
-		{name: "service install has no runner flags", words: `amux runner service install ""`, index: 4, excluded: "--all"},
+		{name: "service install flags", words: `amux runner service install ""`, index: 4, candidate: "--defer-restart", excluded: "--all"},
 		{name: "teardown exact flags", words: `amux runner teardown ""`, index: 3, candidate: "--confirm-plan", excluded: "--all"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -144,7 +144,7 @@ func TestZshCompletionReturnsNestedRunnerCandidates(t *testing.T) {
 		{name: "maintenance install flags", words: `amux runner maintenance install ''`, current: 5, candidate: "--update-owner"},
 		{name: "maintenance remove has no runner flags", words: `amux runner maintenance remove ''`, current: 5, excluded: "--all"},
 		{name: "service", words: `amux runner service ''`, current: 4, candidate: "doctor"},
-		{name: "service install has no runner flags", words: `amux runner service install ''`, current: 5, excluded: "--all"},
+		{name: "service install flags", words: `amux runner service install ''`, current: 5, candidate: "--defer-restart", excluded: "--all"},
 		{name: "runner pin excludes all", words: `amux runner pin ''`, current: 4, excluded: "--all"},
 		{name: "runner teardown flags", words: `amux runner teardown ''`, current: 4, candidate: "--confirm-plan", excluded: "--all"},
 		{name: "runner list includes all", words: `amux runner list ''`, current: 4, candidate: "--all"},
