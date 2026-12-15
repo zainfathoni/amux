@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,7 +54,9 @@ func TestNativeRunnerArtifactsPreserveMixedRootConfiguration(t *testing.T) {
 	}
 	launchd := launchdRunnerServiceArtifact("/opt/amp/bin/amp", servicePath, profile)
 	for _, want := range []string{
-		"<key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string></dict>",
+		"<key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string>",
+		"<key>AMUX_RUNNER_AMP</key><string>/opt/amp/bin/amp</string>",
+		"<key>AMUX_RUNNER_ACCOUNT_EMAIL</key><string>owner+runner@example.com</string></dict>",
 		"<key>WorkingDirectory</key><string>/Users/me/Code Root%$</string>",
 		"<string>--discover-dirs</string>",
 		"<string>--discover-depth</string><string>3</string>",
@@ -71,6 +75,83 @@ func TestNativeRunnerArtifactsPreserveMixedRootConfiguration(t *testing.T) {
 			t.Errorf("launchd artifact missing %q:\n%s", want, launchd)
 		}
 	}
+}
+
+func TestRunnerServiceChildAccounts(t *testing.T) {
+	root := t.TempDir()
+	dir := config.Directory{Path: filepath.Join(root, "config space")}
+	oldGOOS, oldConfigDir, oldExec := runnerServiceGOOS, runnerServiceUserConfigDir, runnerServiceExec
+	t.Cleanup(func() {
+		runnerServiceGOOS, runnerServiceUserConfigDir, runnerServiceExec = oldGOOS, oldConfigDir, oldExec
+	})
+	runnerServiceGOOS = "linux"
+	runnerServiceUserConfigDir = func() (string, error) { return root, nil }
+	runnerServiceExec = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "amp") {
+			t.Fatalf("wrapper treated as service: %s %q", name, args)
+		}
+		return nil, nil
+	}
+	writeExecutable(t, filepath.Join(root, "amp"), `#!/bin/sh
+account=default@example.com
+if [ "$1" = --runner-account-email ]; then account=$2; shift 2; fi
+printf '%s\n' "$account" "$@"
+`)
+	t.Setenv("PATH", root+":/usr/bin:/bin")
+	profiles := []config.NativeRunnerProfile{
+		{Name: "one", AccountEmail: "one+test@example.com"},
+		{Name: "two", AccountEmail: "two@example.com"},
+		{Name: "unbound"},
+	}
+	for i := range profiles {
+		profiles[i].RunnerID = profiles[i].Name
+		profiles[i].StartupDirectory = t.TempDir()
+	}
+	if err := atomicJSON(dir.NativeRunnersPath(), config.NativeRunnerConfig{SchemaVersion: 1, Runners: profiles}); err != nil {
+		t.Fatal(err)
+	}
+	install, err := parseInvocation([]string{"runner", "service", "install"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := app{stdout: &bytes.Buffer{}}
+	if _, err := a.executeRunnerService(install, dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(dir.Path, runnerBin)+":"+os.Getenv("PATH"))
+	if result, err := a.executeRunnerService(install, dir); err != nil || len(result.Skipped) != 1 {
+		t.Fatalf("reinstall from bound runner: %+v, %v", result, err)
+	}
+	var group sync.WaitGroup
+	for _, profile := range profiles {
+		unit, err := os.ReadFile(filepath.Join(root, "systemd/user", runnerServiceLabelPrefix+profile.Name+".service"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/bin/sh", "-c", `amp runner list 'two words' ''`)
+		cmd.Env = []string{"AMP_USER_EMAIL=unrelated@example.com"}
+		for line := range strings.SplitSeq(string(unit), "\n") {
+			if value, ok := strings.CutPrefix(line, "Environment="); ok {
+				assignment, err := strconv.Unquote(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd.Env = append(cmd.Env, assignment)
+			}
+		}
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			account := profile.AccountEmail
+			if account == "" {
+				account = "default@example.com"
+			}
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != account+"\nrunner\nlist\ntwo words\n\n" {
+				t.Errorf("%s child: %q, %v", profile.Name, out, err)
+			}
+		}()
+	}
+	group.Wait()
 }
 
 func TestNativeRunnerArgsOmitUnconfiguredDiscoveryDepth(t *testing.T) {
@@ -278,11 +359,15 @@ func TestRunnerServiceLinuxLifecycleAndDoctorDetectsConfigurationDrift(t *testin
 			}
 		}
 		updated, err := app.executeRunnerService(deferred, dir)
-		wantUpdates := 1
+		wantActions := []string{"defer-runner-service-restart"}
 		if i == 0 {
-			wantUpdates = 2
+			wantActions = []string{"install-runner-wrapper", "defer-runner-service-restart", "install-runner-service"}
 		}
-		if err != nil || len(updated.Successful) != wantUpdates || updated.Successful[0].Action != "defer-runner-service-restart" {
+		var actions []string
+		for _, out := range updated.Successful {
+			actions = append(actions, out.Action)
+		}
+		if err != nil || !slices.Equal(actions, wantActions) {
 			t.Fatalf("deferred install: envelope=%+v error=%v", updated, err)
 		}
 		if strings.Contains(strings.Join(calls, "\n"), "disable") {
@@ -1072,7 +1157,7 @@ func TestRunnerServicePendingRecoveryPreservesHealthyServices(t *testing.T) {
 			if err := atomicJSON(dir.NativeRunnersPath(), config.NativeRunnerConfig{SchemaVersion: 1, Runners: profiles}); err != nil {
 				t.Fatal(err)
 			}
-			artifacts, err := runnerServiceArtifacts(ampPath, "/usr/bin:/bin", profiles)
+			artifacts, err := runnerServiceArtifacts(dir, ampPath, "/usr/bin:/bin", profiles)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1299,7 +1384,7 @@ func TestRunnerServiceRecoveryReintroducesUncertainProfileAfterFailedRemoval(t *
 		}
 		profiles = append(profiles, config.NativeRunnerProfile{Name: name, RunnerID: name, StartupDirectory: startup, AmpEnv: name == "a"})
 	}
-	artifacts, err := runnerServiceArtifacts(ampPath, "/usr/bin:/bin", profiles)
+	artifacts, err := runnerServiceArtifacts(dir, ampPath, "/usr/bin:/bin", profiles)
 	if err != nil {
 		t.Fatal(err)
 	}

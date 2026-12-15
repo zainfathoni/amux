@@ -24,6 +24,16 @@ import (
 
 const runnerServiceLabelPrefix = "com.zainfathoni.amux.runner."
 
+// Keep account state in the service environment so a deferred install cannot
+// change the account of a running process. Never resolve amp through this PATH.
+const runnerBin = "amux-runner-bin"
+const runnerAmp = `#!/bin/sh
+case "$1" in
+  --runner-account-email|--runner-account-email=*) exec "${AMUX_RUNNER_AMP:?}" "$@" ;;
+esac
+exec "${AMUX_RUNNER_AMP:?}" --runner-account-email "${AMUX_RUNNER_ACCOUNT_EMAIL:?}" "$@"
+`
+
 var runnerServiceGOOS = runtime.GOOS
 var runnerServiceHome = os.UserHomeDir
 var runnerServiceUserConfigDir = os.UserConfigDir
@@ -108,7 +118,7 @@ func sanitizedServicePath(value string) (string, error) {
 			continue
 		}
 		path = filepath.Clean(path)
-		if _, duplicate := seen[path]; duplicate {
+		if _, duplicate := seen[path]; duplicate || filepath.Base(path) == runnerBin {
 			continue
 		}
 		seen[path] = struct{}{}
@@ -118,6 +128,17 @@ func sanitizedServicePath(value string) (string, error) {
 		return "", errors.New("PATH has no absolute entries; cannot install runner services")
 	}
 	return strings.Join(paths, string(os.PathListSeparator)), nil
+}
+
+func runnerEnvironment(ampPath, path string, profile config.NativeRunnerProfile) []string {
+	var env []string
+	if path != "" {
+		env = append(env, "PATH="+path)
+	}
+	if profile.AccountEmail != "" {
+		env = append(env, "AMUX_RUNNER_AMP="+ampPath, "AMUX_RUNNER_ACCOUNT_EMAIL="+profile.AccountEmail)
+	}
+	return env
 }
 
 func systemdRunnerServiceArtifact(ampPath, path string, profile config.NativeRunnerProfile) (string, error) {
@@ -130,9 +151,8 @@ func systemdRunnerServiceArtifact(ampPath, path string, profile config.NativeRun
 		return "", fmt.Errorf("runner profile %s startup_directory: %w", profile.Name, err)
 	}
 	environment := ""
-	if path != "" {
-		pathAssignment := strings.ReplaceAll(systemdQuote("PATH="+path), "$$", "$")
-		environment = "Environment=" + pathAssignment + "\n"
+	for _, assignment := range runnerEnvironment(ampPath, path, profile) {
+		environment += "Environment=" + strings.ReplaceAll(systemdQuote(assignment), "$$", "$") + "\n"
 	}
 	return "[Unit]\nDescription=Amp native runner " + profile.Name + "\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=simple\n" + environment + "WorkingDirectory=" + workingDirectory + "\nExecStart=" + strings.Join(arguments, " ") + "\nRestart=always\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n", nil
 }
@@ -163,8 +183,13 @@ func launchdRunnerServiceArtifact(ampPath, path string, profile config.NativeRun
 	}
 	label := runnerServiceLabelPrefix + profile.Name
 	environment := ""
-	if path != "" {
-		environment = `<key>EnvironmentVariables</key><dict><key>PATH</key><string>` + html.EscapeString(path) + `</string></dict>`
+	if env := runnerEnvironment(ampPath, path, profile); len(env) != 0 {
+		environment = `<key>EnvironmentVariables</key><dict>`
+		for _, assignment := range env {
+			key, value, _ := strings.Cut(assignment, "=")
+			environment += `<key>` + key + `</key><string>` + html.EscapeString(value) + `</string>`
+		}
+		environment += `</dict>`
 	}
 	return `<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
 		`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` + "\n" +
@@ -174,8 +199,9 @@ func launchdRunnerServiceArtifact(ampPath, path string, profile config.NativeRun
 		`</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer><key>ProcessType</key><string>Background</string></dict></plist>` + "\n"
 }
 
-func runnerServiceArtifacts(ampPath, servicePath string, profiles []config.NativeRunnerProfile) (map[string][]byte, error) {
+func runnerServiceArtifacts(dir config.Directory, ampPath, servicePath string, profiles []config.NativeRunnerProfile) (map[string][]byte, error) {
 	artifacts := make(map[string][]byte, len(profiles))
+	var serviceDir string
 	if runnerServiceGOOS == "linux" {
 		root, err := runnerServiceUserConfigDir()
 		if err != nil || root == "" {
@@ -185,23 +211,34 @@ func runnerServiceArtifacts(ampPath, servicePath string, profiles []config.Nativ
 			}
 			root = filepath.Join(home, ".config")
 		}
-		for _, profile := range profiles {
-			path := filepath.Join(root, "systemd", "user", runnerServiceLabelPrefix+profile.Name+".service")
-			artifact, err := systemdRunnerServiceArtifact(ampPath, servicePath, profile)
+		serviceDir = filepath.Join(root, "systemd", "user")
+	} else {
+		home, err := runnerServiceHome()
+		if err != nil {
+			return nil, err
+		}
+		serviceDir = filepath.Join(home, "Library", "LaunchAgents")
+	}
+	for _, profile := range profiles {
+		path := servicePath
+		if profile.AccountEmail != "" {
+			bin := filepath.Join(dir.Path, runnerBin)
+			if strings.Contains(bin, ":") {
+				return nil, errors.New("account-bound runner config directory cannot contain a PATH separator")
+			}
+			artifacts[filepath.Join(bin, "amp")] = []byte(runnerAmp)
+			path = bin + ":" + servicePath
+		}
+		base := filepath.Join(serviceDir, runnerServiceLabelPrefix+profile.Name)
+		if runnerServiceGOOS == "linux" {
+			artifact, err := systemdRunnerServiceArtifact(ampPath, path, profile)
 			if err != nil {
 				return nil, err
 			}
-			artifacts[path] = []byte(artifact)
+			artifacts[base+".service"] = []byte(artifact)
+		} else {
+			artifacts[base+".plist"] = []byte(launchdRunnerServiceArtifact(ampPath, path, profile))
 		}
-		return artifacts, nil
-	}
-	home, err := runnerServiceHome()
-	if err != nil {
-		return nil, err
-	}
-	for _, profile := range profiles {
-		path := filepath.Join(home, "Library", "LaunchAgents", runnerServiceLabelPrefix+profile.Name+".plist")
-		artifacts[path] = []byte(launchdRunnerServiceArtifact(ampPath, servicePath, profile))
 	}
 	return artifacts, nil
 }
@@ -234,7 +271,11 @@ func loadRunnerServiceMetadata(path string) (runnerServiceMetadata, error) {
 		}
 		seenProfiles[profile] = struct{}{}
 	}
-	if len(metadata.Artifacts) != len(metadata.Profiles) || (!metadata.ActivationPending && len(metadata.PreviousArtifacts) != 0) {
+	count := len(metadata.Artifacts)
+	if _, ok := metadata.Artifacts[filepath.Join(filepath.Dir(path), runnerBin, "amp")]; ok {
+		count--
+	}
+	if count != len(metadata.Profiles) || (!metadata.ActivationPending && len(metadata.PreviousArtifacts) != 0) {
 		return metadata, errors.New("runner service metadata has inconsistent artifacts")
 	}
 	for i, path := range metadata.PendingArtifacts {
@@ -435,7 +476,20 @@ func (a app) installRunnerServices(in invocation, dir config.Directory, env *res
 	if err := preflightRunnerServiceInstallCoexistence(dir, configuration.Runners); err != nil {
 		return env, result.Preflight(err)
 	}
+	installPath, err := sanitizedServicePath(os.Getenv("PATH"))
+	if err != nil {
+		return env, result.Preflight(err)
+	}
 	ampPath, err := runnerServiceLookPath("amp")
+	// A reinstall from a bound session must not install its own wrapper as Amp.
+	if err == nil && filepath.Base(filepath.Dir(ampPath)) == runnerBin {
+		for _, entry := range filepath.SplitList(installPath) {
+			ampPath, err = runnerServiceLookPath(filepath.Join(entry, "amp"))
+			if err == nil {
+				break
+			}
+		}
+	}
 	if err != nil {
 		return env, result.Preflight(fmt.Errorf("resolve Amp: %w", err))
 	}
@@ -443,11 +497,7 @@ func (a app) installRunnerServices(in invocation, dir config.Directory, env *res
 	if err != nil {
 		return env, result.Preflight(err)
 	}
-	installPath, err := sanitizedServicePath(os.Getenv("PATH"))
-	if err != nil {
-		return env, result.Preflight(err)
-	}
-	artifacts, err := runnerServiceArtifacts(ampPath, installPath, configuration.Runners)
+	artifacts, err := runnerServiceArtifacts(dir, ampPath, installPath, configuration.Runners)
 	if err != nil {
 		return env, result.Preflight(err)
 	}
@@ -499,15 +549,23 @@ func (a app) installRunnerServices(in invocation, dir config.Directory, env *res
 		}
 	}
 	if in.DeferRestart && len(removeArtifacts) != 0 {
-		return env, result.Preflight(errors.New("--defer-restart cannot remove services; retain all installed profiles"))
+		return env, result.Preflight(errors.New("--defer-restart cannot remove services or the account wrapper; retain all installed profiles and any required wrapper"))
 	}
 	installPaths := sortedArtifactPaths(installArtifacts)
 	removePaths := sortedDigestPaths(removeArtifacts)
 	outcomes := make([]result.Outcome, 0, len(installPaths)+len(removePaths))
 	for _, path := range removePaths {
+		if isRunnerWrapper(path) {
+			outcomes = append(outcomes, result.Outcome{Resource: result.ConfigResource(path), Action: "remove-runner-wrapper", Message: "remove runner account wrapper " + path})
+			continue
+		}
 		outcomes = append(outcomes, result.Outcome{Resource: result.ConfigResource(path), Action: "remove-runner-service", Message: "stop and remove native Amp runner service " + path})
 	}
 	for _, path := range installPaths {
+		if isRunnerWrapper(path) {
+			outcomes = append(outcomes, result.Outcome{Resource: result.ConfigResource(path), Action: "install-runner-wrapper", Message: "install runner account wrapper " + path})
+			continue
+		}
 		action, message := "install-runner-service", "install and start native Amp runner service "+path
 		if _, replacing := owned[path]; replacing {
 			action, message = "replace-runner-service", "replace and restart native Amp runner service "+path
@@ -565,7 +623,11 @@ func (a app) installRunnerServices(in invocation, dir config.Directory, env *res
 		}
 	}
 	for path, data := range installArtifacts {
-		if err := atomicWrite(path, data, 0o600); err != nil {
+		mode := os.FileMode(0o600)
+		if isRunnerWrapper(path) {
+			mode = 0o700
+		}
+		if err := atomicWrite(path, data, mode); err != nil {
 			return env, result.Runtime(err)
 		}
 	}
@@ -612,12 +674,19 @@ func sortedDigestPaths(artifacts map[string]string) []string {
 	return paths
 }
 
+func isRunnerWrapper(path string) bool {
+	return filepath.Base(path) == "amp" && filepath.Base(filepath.Dir(path)) == runnerBin
+}
+
+func (metadata runnerServiceMetadata) servicePaths() []string {
+	return slices.DeleteFunc(sortedDigestPaths(metadata.Artifacts), isRunnerWrapper)
+}
+
 func activateRunnerServices(metadata runnerServiceMetadata) error {
-	paths := make([]string, 0, len(metadata.Artifacts))
-	for path := range metadata.Artifacts {
-		paths = append(paths, path)
+	paths := metadata.servicePaths()
+	if len(paths) == 0 {
+		return nil
 	}
-	sort.Strings(paths)
 	if metadata.Platform == "linux" {
 		if output, err := runnerServiceCall("systemctl", "--user", "daemon-reload"); err != nil {
 			return fmt.Errorf("systemctl daemon-reload: %s: %w", strings.TrimSpace(string(output)), err)
@@ -639,11 +708,7 @@ func activateRunnerServices(metadata runnerServiceMetadata) error {
 }
 
 func deactivateRunnerServices(metadata runnerServiceMetadata) error {
-	paths := make([]string, 0, len(metadata.Artifacts))
-	for path := range metadata.Artifacts {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
+	paths := metadata.servicePaths()
 	if metadata.Platform == "linux" {
 		for _, path := range paths {
 			output, err := runnerServiceCall("systemctl", "--user", "disable", "--now", filepath.Base(path))
@@ -720,6 +785,9 @@ func (a app) removeRunnerServices(in invocation, dir config.Directory, env *resu
 	outcomes := make([]result.Outcome, 0, len(paths))
 	for _, path := range paths {
 		out := result.Outcome{Resource: result.ConfigResource(path), Action: "remove-runner-service", Message: "remove native Amp runner service " + path}
+		if isRunnerWrapper(path) {
+			out.Action, out.Message = "remove-runner-wrapper", "remove runner account wrapper "+path
+		}
 		if in.Options.DryRun {
 			env.Planned = append(env.Planned, out)
 			if !in.Options.JSON {
@@ -786,7 +854,7 @@ func (a app) doctorRunnerServices(in invocation, dir config.Directory, env *resu
 	if !slices.Equal(profiles, metadata.Profiles) {
 		return env, result.Preflight(errors.New("runner service installation does not match native-runners.json; reinstall services"))
 	}
-	expected, err := runnerServiceArtifacts(metadata.AmpPath, metadata.Path, configuration.Runners)
+	expected, err := runnerServiceArtifacts(dir, metadata.AmpPath, metadata.Path, configuration.Runners)
 	if err != nil {
 		return env, result.Preflight(err)
 	}
@@ -833,16 +901,15 @@ func verifyInstalledRunnerServiceArtifacts(metadata runnerServiceMetadata) error
 		if digest(data) != expected {
 			return fmt.Errorf("runner service artifact does not match installed metadata: %s", path)
 		}
+		if isRunnerWrapper(path) && !runnerServiceArtifactActive(metadata.Platform, path) {
+			return fmt.Errorf("runner account wrapper is not executable: %s", path)
+		}
 	}
 	return nil
 }
 
 func checkRunnerServicesActive(metadata runnerServiceMetadata) error {
-	paths := make([]string, 0, len(metadata.Artifacts))
-	for path := range metadata.Artifacts {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
+	paths := metadata.servicePaths()
 	if metadata.Platform == "linux" {
 		for _, path := range paths {
 			unit := filepath.Base(path)
@@ -870,6 +937,10 @@ func checkRunnerServicesActive(metadata runnerServiceMetadata) error {
 }
 
 func runnerServiceArtifactActive(platform, path string) bool {
+	if isRunnerWrapper(path) {
+		_, err := exec.LookPath(path)
+		return err == nil
+	}
 	if platform == "linux" {
 		unit := filepath.Base(path)
 		if _, err := runnerServiceCall("systemctl", "--user", "is-enabled", unit); err != nil {
